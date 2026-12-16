@@ -1,0 +1,85 @@
+// MiniFlow gRPC 协议定义。
+//
+// 两个服务：
+//   - WorkerService：由 Worker 节点实现，Active Master 调用它下发任务 / 取消任务；
+//   - MasterService：由每个 Master 进程实现（Active + Standby 都监听），
+//     Worker 把任务状态上报给 Active Master，Standby 收到会返回 NOT_LEADER。
+//
+// 设计约束：
+//   - 状态变更的最终裁决在 Master（CAS + Fencing Token），Worker 只是上报“事实”。
+//   - 所有上报接口必须幂等：Worker 在 Master 故障/切换期间会不断重试直到被确认。
+syntax = "proto3";
+
+package miniflow.v1;
+
+option go_package = "miniflow/internal/rpc/pb;pb";
+
+// WorkerService 由 Worker 节点提供。
+service WorkerService {
+  // Dispatch 下发一个待执行任务。Worker 接受后异步执行并立即返回；
+  // 真正的状态流转通过 Worker -> Master 的 ReportTask 完成。
+  rpc Dispatch(DispatchRequest) returns (DispatchResponse);
+  // Cancel 请求 Worker 杀死正在执行的任务子进程组（任务超时 / 实例失败时由 Master 调用）。
+  rpc Cancel(CancelRequest) returns (CancelResponse);
+}
+
+// MasterService 由每个 Master 进程提供。
+service MasterService {
+  // ReportTask 由 Worker 上报任务状态：RUNNING / SUCCESS / FAILED / TIMEOUT。
+  rpc ReportTask(ReportTaskRequest) returns (ReportTaskResponse);
+  // GetLeader 返回当前 Master 是否为主节点，以及它已知的 Leader 地址（用于 Worker/Console 发现）。
+  rpc GetLeader(GetLeaderRequest) returns (GetLeaderResponse);
+}
+
+message DispatchRequest {
+  string execution_id = 1;       // UUID，全局幂等键
+  int64 instance_id = 2;
+  string node_name = 3;
+  string command = 4;
+  repeated string args = 5;
+  int32 timeout_seconds = 6;
+  int32 retry_count = 7;         // 第几次尝试（从 0 开始，仅用于日志/可观测）
+}
+
+message DispatchResponse {
+  bool accepted = 1;             // true: Worker 已接受并异步执行
+  bool duplicate = 2;            // true: 该 execution_id 已在本 Worker 执行过/正在执行
+  string reason = 3;             // accepted / duplicate / at_capacity / invalid ...
+}
+
+message CancelRequest {
+  string execution_id = 1;
+  string reason = 2;
+}
+
+message CancelResponse {
+  bool found = 1;                // 该执行是否仍在当前 Worker 上运行
+}
+
+message ReportTaskRequest {
+  string execution_id = 1;
+  string worker_id = 2;
+  string status = 3;             // RUNNING / SUCCESS / FAILED / TIMEOUT
+  string message = 4;            // 失败原因 / 退出码等
+  string logs = 5;               // stdout+stderr 尾部（有界）
+  int32 exit_code = 6;
+  int64 started_at_unix_ms = 7;
+  int64 finished_at_unix_ms = 8;
+}
+
+message ReportTaskResponse {
+  bool accepted = 1;             // CAS 生效，或幂等的重复上报被接受
+  bool terminal = 2;             // 服务端任务已处于终态（SUCCESS/FAILED/TIMEOUT/CANCELLED），Worker 可停止重试
+  bool retryable = 3;            // 服务端暂时无法处理（切主/内部错误），Worker 应换 Master 重试
+  string reason = 4;
+}
+
+message GetLeaderRequest {}
+
+message GetLeaderResponse {
+  bool is_leader = 1;
+  string master_id = 2;
+  int64 fencing_token = 3;
+  string leader_grpc_addr = 4;   // 当前 Leader 的 gRPC 地址（可能为空：未知）
+  string leader_http_addr = 5;   // 当前 Leader 的 HTTP 管理地址（可能为空：未知）
+}

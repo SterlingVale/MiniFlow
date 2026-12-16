@@ -1,0 +1,378 @@
+{
+  "uid": "miniflow-overview",
+  "title": "MiniFlow 总览",
+  "tags": [
+    "miniflow",
+    "scheduler",
+    "dag"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "① 调度吞吐（tasks/s）",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "miniflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "sum(rate(scheduler_dispatch_total{result=\"dispatched\"}[1m]))",
+          "refId": "A",
+          "legendFormat": "dispatched /s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "sum(rate(scheduler_dispatch_total{result=\"rpc_failed\"}[1m]))",
+          "refId": "B",
+          "legendFormat": "rpc_failed /s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "sum(rate(task_retry_total[1m]))",
+          "refId": "C",
+          "legendFormat": "retries /s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "sum by (job) (rate(scheduler_tasks_triggered_total[1m]))",
+          "refId": "D",
+          "legendFormat": "triggered {{job}} /s"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "② 调度延迟（P50 / P99）",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "miniflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(scheduler_dispatch_step_seconds_bucket[1m])))",
+          "refId": "A",
+          "legendFormat": "dispatch step p99 (target < 0.05s)"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(scheduler_dispatch_step_seconds_bucket[1m])))",
+          "refId": "B",
+          "legendFormat": "dispatch step p50"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(scheduler_dispatch_latency_seconds_bucket[1m])))",
+          "refId": "C",
+          "legendFormat": "queue wait p99"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "③ 调度队列与 DAG 解析",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "miniflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "max(scheduler_queue_depth)",
+          "refId": "A",
+          "legendFormat": "queue depth"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(scheduler_dag_parse_duration_seconds_bucket[1m]))) * 1000",
+          "refId": "B",
+          "legendFormat": "dag parse p99 (ms)"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "④ HA 状态：Leader 归属时间线",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 12,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "miniflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "scheduler_is_leader",
+          "refId": "A",
+          "legendFormat": "{{instance}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "max(scheduler_fencing_token)",
+          "refId": "B",
+          "legendFormat": "fencing token (max)"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "sum(increase(scheduler_db_write_rejected_total[5m]))",
+          "refId": "C",
+          "legendFormat": "fenced writes (5m)"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Active Master 数量",
+      "gridPos": {
+        "h": 8,
+        "w": 4,
+        "x": 20,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "miniflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "sum(scheduler_is_leader)",
+          "refId": "A",
+          "legendFormat": "active masters"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "在线 Worker / 活跃任务",
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 17
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "miniflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "max(scheduler_workers_alive)",
+          "refId": "A",
+          "legendFormat": "workers alive"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "sum(worker_active_tasks)",
+          "refId": "B",
+          "legendFormat": "active tasks"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "⑤ Worker 健康：心跳年龄 / 执行耗时",
+      "gridPos": {
+        "h": 7,
+        "w": 16,
+        "x": 8,
+        "y": 17
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "miniflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "max by (instance) (worker_heartbeat_age_seconds)",
+          "refId": "A",
+          "legendFormat": "heartbeat age {{instance}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "miniflow-prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(worker_task_execution_duration_seconds_bucket[1m])))",
+          "refId": "B",
+          "legendFormat": "task exec p99"
+        }
+      ]
+    }
+  ]
+}

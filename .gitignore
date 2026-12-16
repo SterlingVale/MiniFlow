@@ -1,0 +1,23 @@
+# 本地构建产物
+/bin/
+/dist/
+*.exe
+*.out
+*.test
+coverage.out
+bench-result*.json
+
+# 环境与密钥
+.env
+.env.*
+!.env.example
+
+# IDE / 系统
+.vscode/
+.idea/
+.DS_Store
+*.swp
+
+# 日志 / 临时目录
+*.log
+/tmp/

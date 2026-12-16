@@ -1,0 +1,244 @@
+# MiniFlow 一键部署：PostgreSQL + Redis + 双 Master（主备）+ 三 Worker + Console + Prometheus + Grafana
+#
+# 快速开始：
+#   cp .env.example .env          # 可选：修改密码/端口
+#   docker compose up -d --build
+#   docker compose ps
+#   Console:    http://localhost:8080
+#   Prometheus: http://localhost:19090
+#   Grafana:    http://localhost:3000  (admin / miniflow)
+#
+# 说明：
+#   - 所有服务共用同一个镜像（Dockerfile 多阶段构建 /app/{master,worker,console,bench}）。
+#   - Master 通过 PostgreSQL Advisory Lock 选主：master1 启动后自动成为 Active，master2 处于 Standby 热备，
+#     master1 宕机后 master2 在约 1 秒内接管（Fencing Token 单调递增）。
+#   - PostgreSQL 是唯一真相源；Redis 仅保存心跳/负载缓存/Leader 广播，丢失不影响正确性。
+#   - Worker 通过 WORKER_ADVERTISE_ADDR 对外宣告 gRPC 地址，Master 通过它下发任务。
+
+x-miniflow-base: &miniflow-base
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: miniflow:latest
+  restart: unless-stopped
+  environment: &miniflow-common-env
+    PG_DSN: postgres://miniflow:${POSTGRES_PASSWORD:-miniflow}@postgres:5432/miniflow?sslmode=disable
+    REDIS_ADDR: redis:6379
+    LOG_LEVEL: ${LOG_LEVEL:-info}
+
+x-worker-base: &worker-base
+  <<: *miniflow-base
+  command: ["/app/worker"]
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    master1:
+      condition: service_started
+    master2:
+      condition: service_started
+  healthcheck:
+    test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:9091/healthz || exit 1"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+    start_period: 10s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: miniflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-miniflow}
+      POSTGRES_DB: miniflow
+    ports:
+      - "${POSTGRES_PORT:-15432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U miniflow -d miniflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # 说明：表结构与索引由 Master 启动时自动执行内嵌迁移（RUN_MIGRATIONS=true，幂等 + advisory lock 保护）。
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    ports:
+      - "${REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  master1:
+    <<: *miniflow-base
+    command: ["/app/master"]
+    environment:
+      <<: *miniflow-common-env
+      MASTER_ID: master1
+      GRPC_LISTEN: ":9090"
+      GRPC_ADVERTISE: master1:9090
+      HTTP_LISTEN: ":8081"
+      HTTP_ADVERTISE: master1:8081
+      RUN_MIGRATIONS: "true"
+      DETECTOR_INTERVAL: 5s
+      WORKER_TIMEOUT: 30s
+      DISPATCH_WORKERS: 8
+      CRON_RELOAD_INTERVAL: 15s
+    ports:
+      - "${MASTER1_HTTP_PORT:-18081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8081/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  master2:
+    <<: *miniflow-base
+    command: ["/app/master"]
+    environment:
+      <<: *miniflow-common-env
+      MASTER_ID: master2
+      GRPC_LISTEN: ":9090"
+      GRPC_ADVERTISE: master2:9090
+      HTTP_LISTEN: ":8081"
+      HTTP_ADVERTISE: master2:8081
+      RUN_MIGRATIONS: "false"
+      DETECTOR_INTERVAL: 5s
+      WORKER_TIMEOUT: 30s
+      DISPATCH_WORKERS: 8
+      CRON_RELOAD_INTERVAL: 15s
+    ports:
+      - "${MASTER2_HTTP_PORT:-18082}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      master1:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8081/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  worker1:
+    <<: *worker-base
+    environment:
+      <<: *miniflow-common-env
+      WORKER_ID: worker1
+      WORKER_HOSTNAME: worker1
+      WORKER_ADVERTISE_ADDR: worker1:9090
+      GRPC_LISTEN: ":9090"
+      METRICS_LISTEN: ":9091"
+      MASTER_ADDRS: master1:9090,master2:9090
+      MAX_CONCURRENCY: ${WORKER_MAX_CONCURRENCY:-8}
+      HEARTBEAT_INTERVAL: 10s
+      HEARTBEAT_TTL: 30s
+      WORK_DIR: /tmp/miniflow-worker
+
+  worker2:
+    <<: *worker-base
+    environment:
+      <<: *miniflow-common-env
+      WORKER_ID: worker2
+      WORKER_HOSTNAME: worker2
+      WORKER_ADVERTISE_ADDR: worker2:9090
+      GRPC_LISTEN: ":9090"
+      METRICS_LISTEN: ":9091"
+      MASTER_ADDRS: master1:9090,master2:9090
+      MAX_CONCURRENCY: ${WORKER_MAX_CONCURRENCY:-8}
+      HEARTBEAT_INTERVAL: 10s
+      HEARTBEAT_TTL: 30s
+      WORK_DIR: /tmp/miniflow-worker
+
+  worker3:
+    <<: *worker-base
+    environment:
+      <<: *miniflow-common-env
+      WORKER_ID: worker3
+      WORKER_HOSTNAME: worker3
+      WORKER_ADVERTISE_ADDR: worker3:9090
+      GRPC_LISTEN: ":9090"
+      METRICS_LISTEN: ":9091"
+      MASTER_ADDRS: master1:9090,master2:9090
+      MAX_CONCURRENCY: ${WORKER_MAX_CONCURRENCY:-8}
+      HEARTBEAT_INTERVAL: 10s
+      HEARTBEAT_TTL: 30s
+      WORK_DIR: /tmp/miniflow-worker
+
+  console:
+    <<: *miniflow-base
+    command: ["/app/console"]
+    environment:
+      <<: *miniflow-common-env
+      HTTP_LISTEN: ":8080"
+      MASTER_HTTP_ADDRS: master1:8081,master2:8081
+    ports:
+      - "${CONSOLE_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      master1:
+        condition: service_started
+      master2:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/api/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-19090}:9090"
+    depends_on:
+      - master1
+      - master2
+      - worker1
+
+  grafana:
+    image: grafana/grafana:11.2.2
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-miniflow}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/miniflow.json
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  pgdata:
+  promdata:
+  grafanadata:

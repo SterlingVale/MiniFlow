@@ -1,0 +1,170 @@
+# MiniFlow Kubernetes 示例（需要集群内已有可用的 PostgreSQL 与 Redis，推荐使用托管服务）
+#
+# 说明：本文件是给 K8s 用户的部署参考（未在无集群环境验证）。核心要点：
+#   - Master 以 StatefulSet 部署 2 副本（稳定网络标识 master-0/master-1），通过 PG advisory lock 主备切换；
+#   - Worker 以 StatefulSet 部署 N 副本，WORKER_ID 使用 Pod 名（稳定唯一），通过 headless service 互相可达；
+#   - HTTP 广播地址使用 <pod>.<headless-service>:<port>，保证 Console/Worker 能访问到 Active Master；
+#   - PG_DSN / REDIS_ADDR 放在 Secret 中，按你的实际地址修改。
+#
+# 用法：
+#   kubectl apply -f deploy/k8s/miniflow.yaml
+#   kubectl -n miniflow port-forward svc/console 8080:8080
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: miniflow
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: miniflow-secret
+  namespace: miniflow
+type: Opaque
+stringData:
+  # TODO: 改成你的 PostgreSQL / Redis 地址
+  PG_DSN: "postgres://miniflow:CHANGE_ME@postgres.example.internal:5432/miniflow?sslmode=disable"
+  REDIS_ADDR: "redis.example.internal:6379"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: master-headless
+  namespace: miniflow
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: { app: miniflow-master }
+  ports:
+    - { name: grpc, port: 9090, targetPort: 9090 }
+    - { name: http, port: 8081, targetPort: 8081 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: master
+  namespace: miniflow
+spec:
+  serviceName: master-headless
+  replicas: 2
+  selector: { matchLabels: { app: miniflow-master } }
+  template:
+    metadata:
+      labels: { app: miniflow-master }
+    spec:
+      containers:
+        - name: master
+          image: miniflow:latest
+          imagePullPolicy: IfNotPresent
+          command: ["/app/master"]
+          envFrom:
+            - secretRef: { name: miniflow-secret }
+          env:
+            - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            - { name: MASTER_ID, value: "$(POD_NAME)" }
+            - { name: GRPC_LISTEN, value: ":9090" }
+            - { name: GRPC_ADVERTISE, value: "$(POD_NAME).master-headless:9090" }
+            - { name: HTTP_LISTEN, value: ":8081" }
+            - { name: HTTP_ADVERTISE, value: "$(POD_NAME).master-headless:8081" }
+            - { name: RUN_MIGRATIONS, value: "true" } # 迁移带 advisory lock，多个副本并发执行也安全
+          ports:
+            - { name: grpc, containerPort: 9090 }
+            - { name: http, containerPort: 8081 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8081 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8081 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker-headless
+  namespace: miniflow
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: { app: miniflow-worker }
+  ports:
+    - { name: grpc, port: 9090, targetPort: 9090 }
+    - { name: metrics, port: 9091, targetPort: 9091 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: worker
+  namespace: miniflow
+spec:
+  serviceName: worker-headless
+  replicas: 3
+  selector: { matchLabels: { app: miniflow-worker } }
+  template:
+    metadata:
+      labels: { app: miniflow-worker }
+    spec:
+      containers:
+        - name: worker
+          image: miniflow:latest
+          imagePullPolicy: IfNotPresent
+          command: ["/app/worker"]
+          envFrom:
+            - secretRef: { name: miniflow-secret }
+          env:
+            - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            - { name: WORKER_ID, value: "$(POD_NAME)" }
+            - { name: WORKER_HOSTNAME, value: "$(POD_NAME)" }
+            - { name: WORKER_ADVERTISE_ADDR, value: "$(POD_NAME).worker-headless:9090" }
+            - { name: GRPC_LISTEN, value: ":9090" }
+            - { name: METRICS_LISTEN, value: ":9091" }
+            - { name: MASTER_ADDRS, value: "master-0.master-headless:9090,master-1.master-headless:9090" }
+            - { name: MAX_CONCURRENCY, value: "8" }
+            - { name: WORK_DIR, value: "/tmp/miniflow-worker" }
+          ports:
+            - { name: grpc, containerPort: 9090 }
+            - { name: metrics, containerPort: 9091 }
+          livenessProbe:
+            httpGet: { path: /healthz, port: 9091 }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: console
+  namespace: miniflow
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: miniflow-console } }
+  template:
+    metadata:
+      labels: { app: miniflow-console }
+    spec:
+      containers:
+        - name: console
+          image: miniflow:latest
+          imagePullPolicy: IfNotPresent
+          command: ["/app/console"]
+          envFrom:
+            - secretRef: { name: miniflow-secret }
+          env:
+            - { name: HTTP_LISTEN, value: ":8080" }
+            - { name: MASTER_HTTP_ADDRS, value: "master-0.master-headless:8081,master-1.master-headless:8081" }
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            httpGet: { path: /api/healthz, port: 8080 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: console
+  namespace: miniflow
+spec:
+  type: NodePort
+  selector: { app: miniflow-console }
+  ports:
+    - { name: http, port: 8080, targetPort: 8080, nodePort: 30080 }

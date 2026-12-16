@@ -1,0 +1,26 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+  external_labels:
+    cluster: miniflow
+
+scrape_configs:
+  - job_name: miniflow-master
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["master1:8081", "master2:8081"]
+        labels:
+          component: master
+          service: miniflow
+
+  - job_name: miniflow-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["worker1:9091", "worker2:9091", "worker3:9091"]
+        labels:
+          component: worker
+          service: miniflow
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

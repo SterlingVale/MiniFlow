@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit + Integration tests (race)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: miniflow
+          POSTGRES_PASSWORD: miniflow
+          POSTGRES_DB: miniflow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U miniflow -d miniflow_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      MINIFLOW_TEST_PG_DSN: postgres://miniflow:miniflow@127.0.0.1:5432/miniflow_test?sslmode=disable
+      MINIFLOW_TEST_REDIS_ADDR: 127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Check gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: Build all binaries
+        run: |
+          go build -o /tmp/master  ./cmd/master
+          go build -o /tmp/worker  ./cmd/worker
+          go build -o /tmp/console ./cmd/console
+          go build -o /tmp/bench   ./cmd/bench
+
+      - name: Run tests (unit + integration + e2e, with -race)
+        run: go test -race -count=1 -timeout 10m ./...
+
+  docker:
+    name: Docker build & compose config
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t miniflow:ci .
+
+      - name: Validate docker-compose.yml
+        run: docker compose config -q
